@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use lru_time_cache::LruCache;
-use tokio::sync::mpsc::Permit;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::oneshot;
 
 use crate::messages::{
@@ -135,8 +135,8 @@ impl UdpHandler {
         &mut self,
         packet: UdpPacket,
         tunnel_info: TunnelInfo,
-        permit: Permit<'_, TransportEvent>,
-    ) {
+        command_tx: Option<UnboundedSender<TransportCommand>>,
+    ) -> Option<TransportEvent> {
         let potential_cid = self
             .id_lookup
             .get(&(packet.src_addr, packet.dst_addr))
@@ -146,6 +146,7 @@ impl UdpHandler {
         match self.connections.get_mut(&potential_cid) {
             Some((state, _)) if !state.closed => {
                 state.add_packet(packet.payload);
+                None
             }
             // Packets for a closed connection start a new one. Dropping them instead would also
             // refresh the closed entry, so a client that keeps reusing the same four-tuple (e.g. for
@@ -158,15 +159,22 @@ impl UdpHandler {
                     .insert((packet.src_addr, packet.dst_addr), connection_id);
                 self.connections
                     .insert(connection_id, (state, (packet.src_addr, packet.dst_addr)));
-                permit.send(TransportEvent::ConnectionEstablished {
+                Some(TransportEvent::ConnectionEstablished {
                     connection_id,
                     src_addr: packet.src_addr,
                     dst_addr: packet.dst_addr,
                     tunnel_info,
-                    command_tx: None,
-                });
+                    command_tx,
+                })
             }
-        };
+        }
+    }
+
+    pub(crate) fn packet_queue_len(&self) -> usize {
+        self.connections
+            .peek_iter()
+            .map(|(_, (state, _))| state.packet_queue_len())
+            .sum()
     }
 
     pub fn poll_delay(&mut self) -> Option<Duration> {
@@ -317,20 +325,15 @@ mod tests {
     #[test]
     fn test_receive_after_close_opens_new_connection() {
         let mut handler = UdpHandler::new();
-        let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(1);
-        let mut receive = |handler: &mut UdpHandler| {
+        let receive = |handler: &mut UdpHandler| {
             let packet = UdpPacket {
                 src_addr: SocketAddr::from_str("10.0.0.1:1").unwrap(),
                 dst_addr: SocketAddr::from_str("10.0.0.53:53").unwrap(),
                 payload: vec![1, 2, 3],
             };
-            handler.receive_data(packet, TunnelInfo::None, events_tx.try_reserve().unwrap());
-            match events_rx.try_recv() {
-                Ok(TransportEvent::ConnectionEstablished { connection_id, .. }) => {
-                    Some(connection_id)
-                }
-                Err(_) => None,
-            }
+            handler
+                .receive_data(packet, TunnelInfo::None, None)
+                .map(|TransportEvent::ConnectionEstablished { connection_id, .. }| connection_id)
         };
 
         let first = receive(&mut handler).expect("first packet opens a connection");
