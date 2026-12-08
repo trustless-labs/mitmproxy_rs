@@ -2,12 +2,11 @@ import Foundation
 import NetworkExtension
 import OSLog
 
-let log = Logger(subsystem: "org.mitmproxy.macos-redirector", category: "extension")
-let networkExtensionIdentifier = "org.mitmproxy.macos-redirector.network-extension"
+let log = Logger(subsystem: "labs.trustless.agentic-firewall.network-extension", category: "extension")
 
 autoreleasepool {
     let version = Bundle.main.infoDictionary!["CFBundleShortVersionString"] as! String
-    log.error("starting mitmproxy redirector \(version, privacy: .public) system extension")
+    log.error("starting Privacy Guardian \(version, privacy: .public) system extension")
     log.debug("debug-level logging active")
     NEProvider.startSystemExtensionMode()
 }

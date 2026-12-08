@@ -16,6 +16,7 @@ use prost::bytes::Buf;
 use prost::bytes::Bytes;
 use prost::bytes::BytesMut;
 
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use std::time::Duration;
@@ -32,39 +33,43 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
-pub struct MacosConf;
+pub struct MacosConf {
+    /// The program that turns on the network extension and its proxy configuration. It takes the
+    /// control channel's socket path as its only argument and exits when the proxy has started.
+    pub activator_path: PathBuf,
+}
 
-async fn start_redirector(listener_addr: String) -> Result<()> {
-    log::debug!("Starting redirector app...");
-    let redirector_process =
-        Command::new("/Applications/Mitmproxy Redirector.app/Contents/MacOS/Mitmproxy Redirector")
-            .arg(listener_addr)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("Failed to launch macos-redirector app.")?;
+async fn start_redirector(activator_path: &Path, listener_addr: String) -> Result<()> {
+    log::debug!("Starting the network extension's activator...");
+    let activator = Command::new(activator_path)
+        .arg(listener_addr)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Failed to launch {}.", activator_path.display()))?;
 
-    let output = redirector_process.wait_with_output().await?;
+    let output = activator.wait_with_output().await?;
     if !output.stdout.is_empty() {
         log::info!(
-            "[macos-redirector] {}",
+            "[activator] {}",
             String::from_utf8_lossy(&output.stdout).trim()
         );
     }
     if !output.stderr.is_empty() {
         log::error!(
-            "[macos-redirector] {}",
+            "[activator] {}",
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
     if !output.status.success() {
         bail!(
-            "macos-redirector exited with status {:?}",
+            "{} exited with status {:?}",
+            activator_path.display(),
             output.status.code()
         );
     }
-    log::debug!("Redirector app exited successfully.");
+    log::debug!("Activator exited successfully.");
     Ok(())
 }
 
@@ -85,7 +90,7 @@ impl PacketSourceConf for MacosConf {
         let listener_addr = format!("/tmp/mitmproxy-{}", std::process::id());
         let listener = UnixListener::bind(&listener_addr)?;
 
-        start_redirector(listener_addr).await?;
+        start_redirector(&self.activator_path, listener_addr).await?;
 
         log::debug!("Waiting for control channel...");
         // XXX: Saw some hangs here during development, not sure why.
@@ -368,6 +373,56 @@ impl ConnectionTask {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn activator(dir: &Path, script: &str) -> PathBuf {
+        let path = dir.join("activator");
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn the_activator_gets_the_socket_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let received = dir.path().join("received");
+        let program = activator(
+            dir.path(),
+            &format!("printf %s \"$1\" > '{}'", received.display()),
+        );
+
+        start_redirector(&program, "/tmp/mitmproxy-1".to_string())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(received).unwrap(),
+            "/tmp/mitmproxy-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_activator_that_fails_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = activator(dir.path(), "echo 'no approval' >&2; exit 3");
+
+        let error = start_redirector(&program, "/tmp/mitmproxy-1".to_string())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("exited with status Some(3)"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_activator_is_an_error_that_names_it() {
+        let error = start_redirector(Path::new("/nonexistent/activator"), "/tmp/x".to_string())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("/nonexistent/activator"), "{error}");
+    }
 
     async fn spawn_tcp_connection() -> (
         UnixStream,

@@ -28,7 +28,6 @@ pyo3-log = "0.13.4"
 rand_core = { version = "0.6.4", features = ["getrandom"] }  # https://github.com/dalek-cryptography/curve25519-dalek/issues/731
 tokio = { version = "1.52", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 boringtun = "0.7.1"
-tar = "0.4.46"
 console-subscriber = { version = "0.5.0", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]

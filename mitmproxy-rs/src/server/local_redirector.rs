@@ -137,19 +137,9 @@ pub fn start_local_redirector(
     }
     #[cfg(target_os = "macos")]
     {
-        let module_filename = py.import("mitmproxy_macos")?.filename()?;
-        let redirector_tar = std::path::Path::new(module_filename.to_str()?)
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("invalid path"))?
-            .join("Mitmproxy Redirector.app.tar");
-        let copy_task = macos::copy_redirector_app(redirector_tar)?;
-        let conf = MacosConf;
+        let activator_path = macos::activator_path(std::env::var_os(macos::ACTIVATOR))?;
+        let conf = MacosConf { activator_path };
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            if let Some(copy_task) = copy_task {
-                tokio::task::spawn_blocking(copy_task)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("failed to copy: {e}"))??;
-            }
             let (server, conf_tx) =
                 Server::init(conf, handle_tcp_stream, handle_udp_stream).await?;
             Ok(LocalRedirector::new(server, conf_tx))
@@ -163,53 +153,62 @@ pub fn start_local_redirector(
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::*;
-    use anyhow::{Context, Result};
-    use std::path::{Path, PathBuf};
-    use std::{env, fs};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
 
-    /// Ensure "Mitmproxy Redirector.app" is installed into /Applications and up-to-date.
-    pub(super) fn copy_redirector_app(
-        redirector_tar: PathBuf,
-    ) -> PyResult<Option<impl FnOnce() -> Result<()>>> {
-        if env::var_os("MITMPROXY_KEEP_REDIRECTOR").is_some_and(|x| x == "1") {
-            log::info!("Using existing mitmproxy redirector app.");
-            return Ok(None);
+    /// The environment variable that names the program which turns on the network extension.
+    pub(super) const ACTIVATOR: &str = "MITMPROXY_MACOS_ACTIVATOR";
+
+    /// The program that turns on the network extension and its proxy configuration, from the value
+    /// of `ACTIVATOR`. The app that holds the extension provides it, as only that app may ask macOS
+    /// to turn its extension on.
+    pub(super) fn activator_path(value: Option<OsString>) -> anyhow::Result<PathBuf> {
+        let path = value
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "{ACTIVATOR} is not set: name the program that turns on the network extension"
+                )
+            })?;
+        if !path.is_file() {
+            anyhow::bail!("{ACTIVATOR} names {}, which does not exist", path.display());
+        }
+        Ok(path)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_activator_that_exists_is_used() {
+            let program = std::env::current_exe().unwrap();
+            assert_eq!(
+                activator_path(Some(program.clone().into())).unwrap(),
+                program
+            );
         }
 
-        if !redirector_tar.exists() {
-            return Err(anyhow::anyhow!("{} does not exist", redirector_tar.display()).into());
+        #[test]
+        fn no_activator_is_an_error_that_names_the_variable() {
+            for value in [None, Some(OsString::new())] {
+                let error = activator_path(value).unwrap_err().to_string();
+                assert!(error.contains(ACTIVATOR), "{error}");
+            }
         }
-        let expected_mtime = fs::metadata(&redirector_tar)
-            .and_then(|x| x.modified())
-            .context("failed to get mtime for redirector")?;
 
-        let info_plist = Path::new("/Applications/Mitmproxy Redirector.app/Contents/Info.plist");
-        if let Ok(actual_mtime) = fs::metadata(info_plist).and_then(|m| m.modified()) {
-            if actual_mtime == expected_mtime {
-                log::debug!("Existing mitmproxy redirector app is up-to-date.");
-                return Ok(None);
-            }
-            log::info!("Updating mitmproxy redirector app...");
-        } else {
-            log::info!("Installing mitmproxy redirector app...");
-        };
+        #[test]
+        fn an_activator_that_does_not_exist_is_an_error_that_names_it() {
+            let error = activator_path(Some("/nonexistent/activator".into()))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("/nonexistent/activator"), "{error}");
+        }
 
-        Ok(Some(move || {
-            let archive_file = fs::File::open(redirector_tar)?;
-            let mut archive = tar::Archive::new(archive_file);
-            let destination_path = Path::new("/Applications/Mitmproxy Redirector.app/");
-            if destination_path.exists() {
-                // archive.unpack with overwrite does not work, so we do this.
-                fs::remove_dir_all(destination_path)
-                    .context("failed to remove existing mitmproxy redirector app")?;
-            }
-            archive
-                .unpack(destination_path.parent().unwrap())
-                .context("failed to unpack redirector")?;
-            fs::File::open(info_plist)
-                .and_then(|f| f.set_modified(expected_mtime))
-                .context("failed to set redirector mtime")
-        }))
+        #[test]
+        fn a_folder_is_not_an_activator() {
+            assert!(activator_path(Some(std::env::temp_dir().into())).is_err());
+        }
     }
 }

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSSystemExtensionUsageDescription</key>
-	<string>Redirect traffic to mitmproxy</string>
+	<string>Privacy Guardian sees what each app sends, so it can stop your data from going where it should not.</string>
 	<key>NetworkExtension</key>
 	<dict>
 		<key>NEProviderClasses</key>

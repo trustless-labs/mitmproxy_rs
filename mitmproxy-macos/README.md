@@ -3,15 +3,16 @@
 This package contains the following precompiled binaries for macOS:
 
  - `macos-certificate-truster.app`: A helper app written in Rust to mark the mitmproxy CA as trusted.
- - `Mitmproxy Redirector.app`: The app bundle that sets up and hosts the network extension for redirecting traffic.
+
+The Privacy Guardian network extension, which redirects traffic, is not in this package.
+The app that holds it builds it with `.github/scripts/build-macos-redirector.sh`, signs it, and embeds it.
 
 ## Redirector Development Setup
 
 The macOS Network System Extension needs to be signed and notarized during development.
-You need to reconfigure the XCode project to use your own (paid) Apple Developer Account.
+The extension's bundle ID is `labs.trustless.agentic-firewall.network-extension`.
 
-- Clicking "Build" in XCode should automatically install `/Applications/Mitmproxy Redirector.app`.
-- Run mitmproxy with an `MITMPROXY_KEEP_REDIRECTOR=1` env var to keep the development version.
-  mitmproxy should start with "Using existing mitmproxy redirector app."
+- Build the extension with `.github/scripts/build-macos-redirector.sh` in `redirector/`.
+- Set `MITMPROXY_MACOS_ACTIVATOR` to the program that turns the extension on (see `redirector/README.md`).
 - ⚠️ Bump the network extension version on changes, otherwise existing installations will not be replaced
   on upgrade, see https://github.com/mitmproxy/mitmproxy_rs/pull/227.
